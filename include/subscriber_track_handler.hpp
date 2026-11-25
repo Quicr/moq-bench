@@ -11,23 +11,30 @@
 #include <mutex>
 #include <optional>
 
+namespace spdlog {
+    class logger;
+}
+
 namespace moqbench {
     class PerfSubscribeTrackHandler : public quicr::SubscribeTrackHandler
     {
       private:
         PerfSubscribeTrackHandler(const PerfConfig& perf_config,
                                   std::uint32_t test_identifier,
-                                  bool publish_initiated = false,
-                                  std::uint64_t timeout_grace_ms = 0);
+                                  bool publish_initiated,
+                                  std::uint64_t timeout_grace_ms,
+                                  std::shared_ptr<spdlog::logger> results_logger);
 
       public:
         /// A non-zero timeout_grace_ms arms a deadline of the configured test time plus
         /// that grace, after which the track stops waiting for a peer that may never
         /// publish its test complete object. Zero leaves the handler waiting forever.
-        static std::shared_ptr<PerfSubscribeTrackHandler> Create(const std::string& section_name,
-                                                                 ini::IniFile& inif,
-                                                                 std::uint32_t test_identifier,
-                                                                 std::uint64_t timeout_grace_ms = 0);
+        static std::shared_ptr<PerfSubscribeTrackHandler> Create(
+          const std::string& section_name,
+          ini::IniFile& inif,
+          std::uint32_t test_identifier,
+          std::uint64_t timeout_grace_ms = 0,
+          std::shared_ptr<spdlog::logger> results_logger = nullptr);
         void ObjectReceived(const quicr::ObjectHeaders&,
                             quicr::BytesSpan,
                             std::optional<quicr::messages::StreamHeaderProperties> stream_mode = std::nullopt) override;
@@ -48,6 +55,7 @@ namespace moqbench {
         std::mutex stats_mutex_;
         std::atomic_bool terminate_;
         std::atomic_bool timed_out_;
+        const std::shared_ptr<spdlog::logger> results_logger_;
         std::chrono::steady_clock::time_point created_at_;
         std::optional<std::chrono::steady_clock::time_point> deadline_;
         std::optional<ObjectTestComplete> pending_complete_;

@@ -56,3 +56,15 @@ The `moqbench` program uses a config file to build tracks. It builds a conferenc
 client by creating 1 publisher track for every Track section in the config file,
 and N - 1 subscriber tracks for every Track section. The client does not subscribe
 to its own publisher track.
+
+### Subscriber fan-out
+
+```sh
+./build/parallel_moqbench --subscribers --instances 100 --subscribers-per-process 25 \
+  --bench_path ./build --config examples/config-audio.ini --relay moq://localhost:33435
+```
+
+The default is one viewer per process. Batching shares the raw QUIC transport
+within each process and keeps a separate connection, session and results log per
+viewer. Start the publisher with the same scenario once all viewer logs show
+`Ready to read` for each track.

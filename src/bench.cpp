@@ -2,21 +2,28 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 #include "client_callbacks.hpp"
+#include "connect_uri.h"
 #include "meeting_client_callbacks.hpp"
 #include "moqbench.hpp"
 #include "publisher_client_callbacks.hpp"
 #include "subscriber_client_callbacks.hpp"
 
 #include <cxxopts.hpp>
+#include <quicr/clock.h>
 #include <quicr/session_callbacks.h>
 #include <quicr/session_manager.h>
+#include <quicr/transport.h>
 #include <quicr/utilities/defer.h>
+#include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <filesystem>
+#include <future>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -104,6 +111,100 @@ HandleTerminateSignal(int)
 }
 
 int
+RunSubscriberBatch(quicr::ClientConfig config, const cxxopts::ParseResult& options)
+{
+    const auto count = options["subscriber-count"].as<std::uint32_t>();
+    const auto first_id = options["instance_id"].as<std::uint32_t>();
+    if (count == 0 || count - 1 > std::numeric_limits<std::uint32_t>::max() - first_id) {
+        SPDLOG_ERROR("Invalid subscriber batch size or instance ID range");
+        return EXIT_FAILURE;
+    }
+
+    const auto uri = quicr::detail::ParseConnectUri(config.connect_uri, false);
+    if (!uri || uri->protocol != quicr::Connection::Protocol::kNativeQuic) {
+        SPDLOG_ERROR("Subscriber batches require a raw QUIC relay URI (moq:// or moqt://)");
+        return EXIT_FAILURE;
+    }
+
+    const auto config_file = options["config"].as<std::string>();
+    const auto endpoint_id = options["endpoint_id"].as<std::string>();
+    const std::filesystem::path log_dir = options["subscriber-log-dir"].as<std::string>();
+    std::filesystem::create_directories(log_dir);
+
+    struct Viewer
+    {
+        std::shared_ptr<PerfSubscriberClientCallbacks> callbacks;
+        std::promise<std::shared_ptr<quicr::Session>> started;
+        std::shared_ptr<quicr::Session> session;
+    };
+    std::vector<Viewer> viewers(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto id = std::to_string(first_id + i);
+        const auto path = log_dir / ("t_" + id + "logs.txt");
+        auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
+        auto logger = std::make_shared<spdlog::logger>("subscriber-" + id, std::move(sink));
+        logger->flush_on(spdlog::level::info);
+        viewers[i].callbacks = std::make_shared<PerfSubscriberClientCallbacks>(config_file, std::move(logger));
+    }
+
+    const auto clock = quicr::Clock::Create(config.tick_service_sleep_delay_us);
+    config.transport_config.max_connections = count;
+    quicr::TransportRemote remote;
+    remote.host_or_ip = uri->host;
+    remote.port = uri->port;
+    const auto transport = quicr::Transport::MakeClientTransport(remote, config.transport_config, clock, nullptr);
+    std::uint32_t next = 0;
+    defer(transport->Shutdown());
+
+    // Each dial waits for its session before the next dial, so notifications arrive in viewer order.
+    transport->OnNewConnection = [&](const auto& connection) {
+        const auto index = next++;
+        auto& viewer = viewers.at(index);
+        auto client = config;
+        client.endpoint_id = endpoint_id + ":" + std::to_string(first_id + index);
+        auto session = quicr::Session::Create(client, transport, connection, viewer.callbacks, clock);
+        connection->SetDelegate(session);
+        viewer.started.set_value(std::move(session));
+    };
+    transport->OnConnectionClosed = [](const auto& connection) { connection->SetDelegate(nullptr); };
+
+    const auto startup_timeout = std::chrono::milliseconds(config.transport_config.idle_timeout_ms);
+    for (std::uint32_t i = 0; i < count && !terminate; ++i) {
+        auto ready = viewers[i].started.get_future();
+        auto connection = i == 0 ? transport->Start() : transport->Connect(remote);
+        if (!connection || ready.wait_for(startup_timeout) != std::future_status::ready) {
+            SPDLOG_ERROR("Failed to start subscriber {}", first_id + i);
+            return EXIT_FAILURE;
+        }
+        viewers[i].session = ready.get();
+    }
+
+    const auto setup_deadline = std::chrono::steady_clock::now() + startup_timeout;
+    while (!terminate) {
+        bool complete = true;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const auto& viewer = viewers[i];
+            const auto status = viewer.session->GetStatus();
+            if (viewer.callbacks->ShouldTerminate() || status == quicr::Session::Status::kNotReady ||
+                (status != quicr::Session::Status::kReady && std::chrono::steady_clock::now() >= setup_deadline)) {
+                SPDLOG_ERROR("Subscriber {} failed before completing its tracks", first_id + i);
+                return EXIT_FAILURE;
+            }
+            complete &= viewer.callbacks->HandlersComplete();
+        }
+        if (complete) {
+            for (const auto& viewer : viewers) {
+                viewer.callbacks->Terminate(viewer.session);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            return EXIT_SUCCESS;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return EXIT_FAILURE;
+}
+
+int
 main(int argc, char** argv)
 {
     // clang-format off
@@ -118,6 +219,10 @@ main(int argc, char** argv)
         ("d,debug",         "Enable debug")
         ("h,help",          "Print usage")
         ("i,instance_id",   "Instance identifier number (ignored by publisher mode)",   cxxopts::value<std::uint32_t>());
+
+    options.add_options("Subscriber batch")
+        ("subscriber-count",   "Number of subscribers sharing one raw QUIC transport", cxxopts::value<std::uint32_t>())
+        ("subscriber-log-dir", "Directory for per-subscriber logs", cxxopts::value<std::string>()->default_value("."));
 
     options.add_options("Meeting")
         ("meeting_id",      "Meeting identifier",               cxxopts::value<std::uint32_t>()->default_value("1"))
@@ -141,6 +246,20 @@ main(int argc, char** argv)
     }
 
     const auto [config, callbacks] = ::MakeClientCallbacks(result);
+    if (result.count("subscriber-count")) {
+        if (!result.count("subscriber") || result.count("meeting") || result.count("publisher")) {
+            SPDLOG_ERROR("--subscriber-count requires subscriber mode");
+            return EXIT_FAILURE;
+        }
+        std::signal(SIGINT, HandleTerminateSignal);
+        try {
+            return RunSubscriberBatch(config, result);
+        } catch (const std::exception& e) {
+            SPDLOG_ERROR("Failed to run subscriber batch: {}", e.what());
+            return EXIT_FAILURE;
+        }
+    }
+
     quicr::SessionManager session_mgr(std::make_shared<PerfManagerCallbacks>(callbacks));
 
     auto w_session = session_mgr.AddTransport(config, callbacks);

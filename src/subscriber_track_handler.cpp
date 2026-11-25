@@ -33,7 +33,8 @@ namespace moqbench {
     PerfSubscribeTrackHandler::PerfSubscribeTrackHandler(const PerfConfig& perf_config,
                                                          std::uint32_t test_identifier,
                                                          bool publish_initiated,
-                                                         std::uint64_t timeout_grace_ms)
+                                                         std::uint64_t timeout_grace_ms,
+                                                         std::shared_ptr<spdlog::logger> results_logger)
       : SubscribeTrackHandler(perf_config.full_track_name,
                               perf_config.priority,
                               quicr::messages::GroupOrder::kAscending,
@@ -42,6 +43,7 @@ namespace moqbench {
                               publish_initiated)
       , terminate_(false)
       , timed_out_(false)
+      , results_logger_(results_logger ? std::move(results_logger) : spdlog::default_logger())
       , created_at_(std::chrono::steady_clock::now())
       , deadline_(timeout_grace_ms == 0
                     ? std::nullopt
@@ -73,15 +75,17 @@ namespace moqbench {
     {
     }
 
-    std::shared_ptr<PerfSubscribeTrackHandler> PerfSubscribeTrackHandler::Create(const std::string& section_name,
-                                                                                 ini::IniFile& inif,
-                                                                                 std::uint32_t instance_id,
-                                                                                 std::uint64_t timeout_grace_ms)
+    std::shared_ptr<PerfSubscribeTrackHandler> PerfSubscribeTrackHandler::Create(
+      const std::string& section_name,
+      ini::IniFile& inif,
+      std::uint32_t instance_id,
+      std::uint64_t timeout_grace_ms,
+      std::shared_ptr<spdlog::logger> results_logger)
     {
         PerfConfig perf_config;
         PopulateScenarioFields(section_name, instance_id, inif, perf_config);
         return std::shared_ptr<PerfSubscribeTrackHandler>(
-          new PerfSubscribeTrackHandler(perf_config, instance_id, false, timeout_grace_ms));
+          new PerfSubscribeTrackHandler(perf_config, instance_id, false, timeout_grace_ms, std::move(results_logger)));
     }
 
     bool PerfSubscribeTrackHandler::IsComplete()
@@ -155,7 +159,7 @@ namespace moqbench {
             case Status::kOk: {
                 auto track_alias = GetTrackAlias();
                 if (track_alias.has_value()) {
-                    SPDLOG_INFO(
+                    results_logger_->info(
                       "{}, {}, {} Ready to read", test_identifier_, perf_config_.test_name, track_alias.value());
                 }
                 break;
@@ -350,26 +354,26 @@ namespace moqbench {
         // id,test_name,total_time,total_transmit_time,total_objects,total_bytes,sent_object,sent_bytes,min_bitrate,
         //       max_bitrate,avg_bitrate,min_time,maxtime,avg_time,min_arrival,max_arrival,avg_arrival,
         //       delta_objects,arrival_over_multiplier
-        SPDLOG_INFO("OR COMPLETE, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
-                    test_identifier_,
-                    perf_config_.test_name,
-                    total_time,
-                    perf_config_.total_transmit_time,
-                    total_objects_,
-                    total_bytes_,
-                    test_complete.test_metrics.total_published_objects,
-                    test_complete.test_metrics.total_published_bytes,
-                    min_bitrate_,
-                    max_bitrate_,
-                    avg_bitrate_,
-                    min_object_time_delta_,
-                    max_object_time_delta_,
-                    avg_object_time_delta_,
-                    min_object_arrival_delta_,
-                    max_object_arrival_delta_,
-                    avg_object_arrival_delta_,
-                    test_complete.test_metrics.total_published_objects - total_objects_,
-                    static_cast<int>(avg_object_time_delta_ / (perf_config_.transmit_interval * 10000)));
+        results_logger_->info("OR COMPLETE, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}",
+                              test_identifier_,
+                              perf_config_.test_name,
+                              total_time,
+                              perf_config_.total_transmit_time,
+                              total_objects_,
+                              total_bytes_,
+                              test_complete.test_metrics.total_published_objects,
+                              test_complete.test_metrics.total_published_bytes,
+                              min_bitrate_,
+                              max_bitrate_,
+                              avg_bitrate_,
+                              min_object_time_delta_,
+                              max_object_time_delta_,
+                              avg_object_time_delta_,
+                              min_object_arrival_delta_,
+                              max_object_arrival_delta_,
+                              avg_object_arrival_delta_,
+                              test_complete.test_metrics.total_published_objects - total_objects_,
+                              static_cast<int>(avg_object_time_delta_ / (perf_config_.transmit_interval * 10000)));
     }
 
     void PerfSubscribeTrackHandler::MetricsSampled(const quicr::SubscribeTrackMetrics& metrics)

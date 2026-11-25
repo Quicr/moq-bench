@@ -9,14 +9,16 @@ project(moq-bench)
 # Add dependencies
 #=============================================================================#
 
-set(CPM_USE_LOCAL_PACKAGES ON)
-
 include(cmake/CPM.cmake)
 
 ## hack fix for picotls and other older submodules of libquicr
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
-CPMAddPackage("gh:quicr/libquicr#5e9c7ed950ba9bc6925cb187ba3e0a5c97239786")
+## Use the pinned source for the transport API and URI parser.
+set(CPM_USE_LOCAL_PACKAGES OFF)
+CPMAddPackage("gh:quicr/libquicr#81075c7c9206e5d1d3fce43d484412da5753f719")
+
+set(CPM_USE_LOCAL_PACKAGES ON)
 CPMAddPackage("gh:jarro2783/cxxopts@3.3.1")
 
 if (TARGET fmt)
@@ -30,7 +32,7 @@ CPMAddPackage("gh:gabime/spdlog@1.17.0")
 
 add_executable(moqbench src/bench.cpp src/publisher_track_handler.cpp src/subscriber_track_handler.cpp)
 target_link_libraries(moqbench PRIVATE quicr cxxopts spdlog::spdlog)
-target_include_directories(moqbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(moqbench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${libquicr_SOURCE_DIR}/src)
 
 target_compile_options(moqbench PRIVATE
     $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>: -Wpedantic -Wextra -Wall>

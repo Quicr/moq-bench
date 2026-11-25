@@ -40,6 +40,10 @@ main(int argc, char** argv)
         ("n,instances",     "Number of instances being run",                            cxxopts::value<std::uint32_t>())
         ("h,help",          "Print usage");
 
+    options.add_options("Subscriber")
+        ("subscribers-per-process", "Maximum subscribers sharing one outbound QUIC transport",
+                                     cxxopts::value<std::uint32_t>()->default_value("1"));
+
     options.add_options("Meeting")
         ("m,num_meetings",  "Number of meetings to run concurrently",   cxxopts::value<std::uint32_t>()->default_value("1"));
     // clang-format on
@@ -83,6 +87,12 @@ main(int argc, char** argv)
 
     if (instances == 0) {
         std::cerr << "Num instances must be greater than 0" << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    const auto batch_size = result["subscribers-per-process"].as<std::uint32_t>();
+    if (batch_size == 0 || (run_meetings && result.count("subscribers-per-process"))) {
+        std::cerr << "--subscribers-per-process must be positive and is only available in subscriber mode" << std::endl;
         return EXIT_FAILURE;
     }
 
@@ -135,6 +145,24 @@ main(int argc, char** argv)
           num_meetings,
           instances);
 
+    } else if (batch_size > 1) {
+        const auto workers = 1 + (instances - 1) / batch_size;
+        std::cerr << "- Subscribers: " << instances << " across " << workers << " processes" << std::endl;
+        command = quicr::format(
+          "seq 1 {} {} | awk '{{ remaining = {} - $1 + 1; print $1, (remaining < {} ? remaining : {}) }}' "
+          "| parallel --eta -j {} --colsep ' ' \"'{}/moqbench' --subscriber -i {{1}} --subscriber-count {{2}} "
+          "--subscriber-log-dir '{}' -c '{}' -r '{}' > '{}/batch_{{1}}.log' 2>&1\"",
+          batch_size,
+          instances,
+          instances,
+          batch_size,
+          batch_size,
+          workers,
+          bench_path,
+          logs_dir,
+          config,
+          relay,
+          logs_dir);
     } else {
         std::cerr << "- Subscribers: " << instances << std::endl;
         command =

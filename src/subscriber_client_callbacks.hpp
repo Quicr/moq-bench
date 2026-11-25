@@ -15,8 +15,10 @@ namespace moqbench {
     class PerfSubscriberClientCallbacks : public PerfClientCallbacks
     {
       public:
-        PerfSubscriberClientCallbacks(const std::string& config_file)
+        PerfSubscriberClientCallbacks(const std::string& config_file,
+                                      std::shared_ptr<spdlog::logger> results_logger = nullptr)
           : PerfClientCallbacks(config_file)
+          , results_logger_(std::move(results_logger))
         {
         }
 
@@ -31,7 +33,7 @@ namespace moqbench {
                         const std::string& section_name = section_pair.first;
                         SPDLOG_INFO("Starting test - {}", section_name);
                         auto sub_handler = track_handlers_.emplace_back(
-                          moqbench::PerfSubscribeTrackHandler::Create(section_name, inif_, 0));
+                          moqbench::PerfSubscribeTrackHandler::Create(section_name, inif_, 0, 0, results_logger_));
                         session->SubscribeTrack(sub_handler);
                     }
                     break;
@@ -87,7 +89,6 @@ namespace moqbench {
             } else {
                 ret = false;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             return ret;
         }
 
@@ -107,6 +108,7 @@ namespace moqbench {
         }
 
       private:
+        const std::shared_ptr<spdlog::logger> results_logger_;
         std::vector<std::shared_ptr<moqbench::PerfSubscribeTrackHandler>> track_handlers_;
     };
 
